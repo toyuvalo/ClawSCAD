@@ -666,19 +666,20 @@ function load3MF(buffer, checkpointId) {
         const issues = validateAndRepairGeometry(child.geometry);
         if (issues.length > 0) repairCount++;
       }
-      // Extract any color from the original 3MF material, then replace it
-      let origColor = null;
-      if (child.material && child.material.color) {
-        const hex = child.material.color.getHex();
-        // Only keep the color if it's not default white/gray (= no color in 3MF)
-        if (hex !== 0xffffff && hex !== 0x000000 && hex !== 0x808080) {
-          origColor = child.material.color.clone();
+      // Replace each material with a PBR clone that keeps its colour.
+      // OpenSCAD writes colour per TRIANGLE (basematerials + p1), so the
+      // loader returns an ARRAY of materials; reading only `.color` drew a
+      // multi-part model as one uncoloured piece.
+      const toPbr = (src) => {
+        const newMat = modelMaterial.clone();
+        if (src && src.color) {
+          const hex = src.color.getHex();
+          // Only keep the color if it's not default white/gray (= no color in 3MF)
+          if (hex !== 0xffffff && hex !== 0x000000 && hex !== 0x808080) newMat.color.copy(src.color);
         }
-      }
-      // Replace with PBR material
-      const newMat = modelMaterial.clone();
-      if (origColor) newMat.color.copy(origColor);
-      child.material = newMat;
+        return newMat;
+      };
+      child.material = Array.isArray(child.material) ? child.material.map(toPbr) : toPbr(child.material);
     }
   });
   if (repairCount > 0) {
@@ -871,7 +872,7 @@ const TOOLBAR_BUTTONS = [
       // Also apply to 3MF multi-material models
       if (currentMesh && currentMesh.isGroup) {
         currentMesh.traverse((c) => {
-          if (c.isMesh && c.material) c.material.wireframe = wireframeMode;
+          if (c.isMesh && c.material) [].concat(c.material).forEach((m) => (m.wireframe = wireframeMode));
         });
       }
       updateToolbarState();

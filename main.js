@@ -7,6 +7,7 @@ const chokidar = require('chokidar');
 const { execFile, spawn } = require('child_process');
 const { terminalEnv } = require('./main/terminal-env.js');
 const { parseParts, partDefine, partFileName } = require('./main/scad-parts.js');
+const { fix3mfFile } = require('./main/fix-3mf-colors.js');
 
 // Single source of truth for the app version — surfaced over IPC as
 // app:get-version and sent in the MCP handshake, so neither can drift.
@@ -103,8 +104,12 @@ function probeManifold() {
   });
 }
 
+// lazy-union keeps each top-level object separate instead of unioning them
+// into one mesh, so a 3MF of a multi-part model (a frame + pins on a plate)
+// holds one object per part and a slicer lists them one by one. Same gate as
+// Manifold: both exist only on the Nightly builds the probe detects.
 function manifoldArgs() {
-  return _manifoldSupported ? ['--backend=Manifold'] : [];
+  return _manifoldSupported ? ['--backend=Manifold', '--enable=lazy-union'] : [];
 }
 
 // What the app can and cannot do right now, as facts rather than as a failure
@@ -894,6 +899,8 @@ function processRenderQueue(ctx) {
       if (stderr && stderr.includes('WARNING')) {
         ctxSend(ctx, 'render:warning', { file: path.basename(scadPath), warnings: stderr });
       }
+      // One colour per part: OpenSCAD tags every lazy-union object with colour 1.
+      if (format === '3mf') fix3mfFile(outputPath);
       sendModel(ctx, outputPath, ctx.renderFormat);
       ctxSend(ctx, 'render:complete', { file: path.basename(scadPath) });
       clearRenderErrors(ctx);
@@ -1840,6 +1847,7 @@ ipcMain.handle('app:export', async (event, format) => {
       const payload = err
         ? { error: stderr || err.message, fault: classifyRenderFailure(err, result.filePath) }
         : { path: result.filePath };
+      if (!err && format === '3mf') fix3mfFile(result.filePath);
       ctxSend(ctx, 'export:done', { format, ...payload });
       resolve(payload);
     });
@@ -1883,7 +1891,10 @@ ipcMain.handle('app:export-parts', async (event, format) => {
         try { size = fs.statSync(target).size; } catch {}
         if (err || !size) {
           resolve({ error: `${name}: ${stderr || (err && err.message) || 'OpenSCAD wrote nothing'}`, fault: err ? classifyRenderFailure(err, target) : 'model' });
-        } else resolve({ path: target, bytes: size });
+        } else {
+          if (ext === '.3mf') fix3mfFile(target);
+          resolve({ path: target, bytes: size });
+        }
       });
     });
     if (res.error) {

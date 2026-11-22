@@ -5,6 +5,24 @@ All notable changes to ClawSCAD. Versions follow [semver](https://semver.org/).
 `scripts/release.ps1` pulls the release notes for a version straight out of the
 matching `## [x.y.z]` section below, so keep the heading format exact.
 
+## [0.10.1] - 2026-11-21
+
+### Fixed
+
+- **Multi-part models are separate objects, not one merged mesh.** Every OpenSCAD run (desktop
+  render and export, web preview, export and mesh) now passes `--enable=lazy-union`, so each
+  top-level part stays its own object. A print plate 3MF of frame + 2 sliders + 3 pins holds 6
+  objects, and a slicer lists them one by one. Before, OpenSCAD unioned them into one.
+- **Each part keeps its colour.** OpenSCAD's lazy-union 3MF tags every object's triangles with
+  colour 1 and writes alpha 00. `main/fix-3mf-colors.js` repairs exactly that shape after every
+  3MF write (tested by `tests/fix-3mf-colors.js`, mutation-proven), so the viewers show the frame,
+  sliders and pins in their own colours. Both viewers also handle a mesh with several materials
+  (colour and wireframe).
+- **The web Workbench shows the parts.** Its Export tab lists a multi-part model's parts, with a
+  **Print plate 3MF (separate objects)** button, an **All parts STL** button and one button per
+  part. Web exports go to `renders/web/exports/` and carry the part name, so an export no longer
+  replaces the Workbench's cached mesh.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added

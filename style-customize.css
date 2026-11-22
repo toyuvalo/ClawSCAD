@@ -167,6 +167,8 @@ body[data-view="customize"] #main-content { display: none; }
   font-variant-numeric: tabular-nums;
 }
 
+.cz-btn[hidden] { display: none; }
+
 .cz-btn {
   border: 1px solid var(--border-control, #222244);
   background: #17172e;

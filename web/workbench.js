@@ -217,7 +217,13 @@ export function mountWorkbench(ctx, api, showToast) {
   const exportPng = button('wb-export-png', 'cz-btn', 'Download PNG');
   const exportStatus = el('div', 'wb-export-status', 'Open a model first.');
   exportStatus.id = 'wb-export-status';
-  panes.export.append(export3mf, exportStl, exportPng, exportStatus);
+  // Multi-part models (`part` selector + `// @parts`): one button per part,
+  // plus the whole print plate as a 3MF that keeps every part a separate
+  // object. Filled in by refreshParts() when a model is selected.
+  const partsBox = el('div', 'wb-parts');
+  partsBox.id = 'wb-parts';
+  partsBox.hidden = true;
+  panes.export.append(export3mf, exportStl, exportPng, partsBox, exportStatus);
 
   rail.append(tabs, panes.checkpoints, panes.source, panes.claude, panes.export);
   root.append(stage, rail);
@@ -472,13 +478,20 @@ export function mountWorkbench(ctx, api, showToast) {
     group.traverse((child) => {
       if (!child.isMesh) return;
       if (child.geometry) repairGeometry(child.geometry);
-      const mat = modelMaterial.clone();
-      if (child.material && child.material.color) {
-        const hex = child.material.color.getHex();
-        if (hex !== 0xffffff && hex !== 0x000000 && hex !== 0x808080) mat.color.copy(child.material.color);
-      }
-      mat.wireframe = wireframeMode;
-      child.material = mat;
+      // OpenSCAD writes colour per TRIANGLE (basematerials + p1), so the
+      // loader hands back an ARRAY of materials, one per geometry group.
+      // Reading only `.color` dropped every colour and drew a multi-part
+      // model as one grey piece.
+      const toPbr = (src) => {
+        const mat = modelMaterial.clone();
+        if (src && src.color) {
+          const hex = src.color.getHex();
+          if (hex !== 0xffffff && hex !== 0x000000 && hex !== 0x808080) mat.color.copy(src.color);
+        }
+        mat.wireframe = wireframeMode;
+        return mat;
+      };
+      child.material = Array.isArray(child.material) ? child.material.map(toPbr) : toPbr(child.material);
     });
     const box = new THREE.Box3().setFromObject(group);
     const size = setBounds(box);
@@ -618,6 +631,7 @@ export function mountWorkbench(ctx, api, showToast) {
     activeChip.hidden = false;
     activeChip.textContent = target.file;
     exportStatus.textContent = `Ready to export ${target.file}.`;
+    refreshParts(target.file);
 
     // active.scad is what "open this one" means to the rest of the workspace —
     // it is the file CLAUDE.md points Claude at, so Ask Claude below acts on
@@ -705,7 +719,7 @@ export function mountWorkbench(ctx, api, showToast) {
     wireframeMode = !wireframeMode;
     wireBtn.setAttribute('aria-pressed', String(wireframeMode));
     if (currentMesh) {
-      const apply = (o) => o.isMesh && o.material && (o.material.wireframe = wireframeMode);
+      const apply = (o) => o.isMesh && o.material && [].concat(o.material).forEach((m) => (m.wireframe = wireframeMode));
       if (currentMesh.isMesh) apply(currentMesh);
       else currentMesh.traverse(apply);
     }
@@ -762,6 +776,66 @@ export function mountWorkbench(ctx, api, showToast) {
     a.click();
     a.remove();
     exportStatus.textContent = `Downloaded ${a.download}.`;
+  }
+
+  function saveUrl(rel) {
+    const a = document.createElement('a');
+    a.href = api.downloadUrl(rel);
+    a.download = rel.split('/').pop();
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return a.download;
+  }
+
+  async function exportOnePart(variable, name, format) {
+    exportStatus.textContent = `Exporting ${name} as ${format.toUpperCase()}…`;
+    const out = await api.exportModel(selected.file, { [variable]: name }, format);
+    if (!out || !out.ok) {
+      exportStatus.textContent = (out && out.error) || 'That export failed.';
+      return;
+    }
+    // The server names every export after the model; say which part it is.
+    exportStatus.textContent = `Downloaded ${saveUrl(out.path)} (${name}).`;
+  }
+
+  async function exportAllParts() {
+    exportStatus.textContent = 'Exporting every part as its own STL…';
+    const out = await api.exportParts(selected.file, {}, 'stl');
+    if (!out || !out.ok) {
+      exportStatus.textContent = (out && out.error) || 'Parts export failed.';
+      return;
+    }
+    for (const p of out.parts) saveUrl(p.path);
+    exportStatus.textContent = `Downloaded ${out.parts.length} part STLs: ${out.parts.map((p) => p.part).join(', ')}.`;
+  }
+
+  async function refreshParts(file) {
+    partsBox.hidden = true;
+    partsBox.innerHTML = '';
+    let info = null;
+    try {
+      const res = typeof api.modelParts === 'function' ? await api.modelParts(file) : null;
+      info = res && res.ok ? res.parts : null;
+    } catch {}
+    if (!info || !selected || selected.file !== file) return;
+    const head = el('div', 'wb-parts-head', `Parts: ${info.parts.join(', ')}`);
+    const row = el('div', 'wb-parts-row');
+    if (info.options.includes('plate')) {
+      const plate = button('wb-export-plate', 'cz-btn cz-primary', 'Print plate 3MF (separate objects)');
+      plate.addEventListener('click', () => exportOnePart(info.variable, 'plate', '3mf'));
+      row.append(plate);
+    }
+    const all = button('wb-export-parts', 'cz-btn', `All parts STL (${info.parts.length})`);
+    all.addEventListener('click', exportAllParts);
+    row.append(all);
+    for (const name of info.parts) {
+      const b = button(`wb-export-part-${name}`, 'cz-btn', `${name} STL`);
+      b.addEventListener('click', () => exportOnePart(info.variable, name, 'stl'));
+      row.append(b);
+    }
+    partsBox.append(head, row);
+    partsBox.hidden = false;
   }
 
   export3mf.addEventListener('click', () => exportAs('3mf'));

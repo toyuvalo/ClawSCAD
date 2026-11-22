@@ -38,6 +38,7 @@ const { _internal: uploadInternals } = require('../main/uploads.js');
 const { createFinderFromEnv } = require('../main/finder/index.js');
 const { createBuildParser, BUILD_SYSTEM_PROMPT } = require('../main/build-stream.js');
 const { parseParts, partDefine, partFileName } = require('../main/scad-parts.js');
+const { fix3mfFile } = require('../main/fix-3mf-colors.js');
 
 // scad-params.js is an ES module because the BROWSER bundle imports it too —
 // one parser, not a server copy and a client copy that drift. This server is
@@ -1139,6 +1140,13 @@ function runOpenscad({ scadPath, outPath, defines, extraArgs = [] }) {
           error: stderr.trim() || `OpenSCAD exited ${code} without producing a file.`,
         });
       }
+      // One colour per part: OpenSCAD tags every lazy-union object with colour 1.
+      if (outPath.toLowerCase().endsWith('.3mf')) {
+        fix3mfFile(outPath);
+        try {
+          size = fs.statSync(outPath).size;
+        } catch {}
+      }
       resolve({ ok: true, code, size, warnings: stderr.trim() || null });
     });
   });
@@ -1170,6 +1178,14 @@ function renderDir() {
   return dir;
 }
 
+function exportDir() {
+  const dir = path.join(renderDir(), 'exports');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {}
+  return dir;
+}
+
 async function renderModel({ file, values, format }) {
   const info = modelParams(file);
   if (!info.ok) return info;
@@ -1177,10 +1193,20 @@ async function renderModel({ file, values, format }) {
   if (!fmt) return { ok: false, error: `Unsupported format: ${format}` };
 
   const scadPath = containedInWorkspace(file);
-  const base = path.basename(scadPath, path.extname(scadPath));
-  // One output per {model, format} — a preview overwrites its predecessor
-  // rather than filling the disk with every keystroke's render.
-  const outPath = path.join(renderDir(), `${base}${fmt.ext}`);
+  let base = path.basename(scadPath, path.extname(scadPath));
+  // A part picked through the selector names the file: `stand-plate.3mf`.
+  const pinfo = modelParts(file);
+  const chosen = pinfo.ok && pinfo.parts && values ? values[pinfo.parts.variable] : undefined;
+  if (typeof chosen === 'string' && /^[A-Za-z0-9_-]+$/.test(chosen) && chosen !== pinfo.parts.current) {
+    base = `${base}-${chosen}`;
+  }
+  // One output per {model, part, format} — a preview overwrites its
+  // predecessor rather than filling the disk with every keystroke's render.
+  // Exports live in their own folder: renders/web/<model>.3mf is the
+  // Workbench's mesh cache, and an export with other values (a print plate)
+  // must not replace the model the viewer shows.
+  const dir = fmt.ext === '.png' ? renderDir() : exportDir();
+  const outPath = path.join(dir, `${base}${fmt.ext}`);
 
   const defines = buildDefineArgs(info.parameters, values || {});
   const extra = [];
@@ -1188,7 +1214,8 @@ async function renderModel({ file, values, format }) {
     extra.push('--imgsize=900,700', '--colorscheme=Tomorrow Night', '--viewall', '--autocenter');
   } else {
     // Manifold is dramatically faster and is what the desktop export uses.
-    extra.push('--backend=Manifold');
+    // lazy-union: one 3MF object per top-level part, not one merged mesh.
+    extra.push('--backend=Manifold', '--enable=lazy-union');
     if (fmt.ext === '.3mf') extra.push('--export-format', '3mf');
   }
 
@@ -1234,12 +1261,12 @@ async function exportModelParts({ file, values, format }) {
   const rest = { ...(values || {}) };
   delete rest[variable];
   const defines = buildDefineArgs(info.parameters, rest);
-  const extra = ['--backend=Manifold'];
+  const extra = ['--backend=Manifold', '--enable=lazy-union'];
   if (fmt.ext === '.3mf') extra.push('--export-format', '3mf');
 
   const outputs = [];
   for (const name of parts) {
-    const outPath = path.join(renderDir(), partFileName(scadPath, name, fmt.ext));
+    const outPath = path.join(exportDir(), partFileName(scadPath, name, fmt.ext));
     const result = await runOpenscad({
       scadPath,
       outPath,
@@ -1329,7 +1356,7 @@ async function ensureMesh(file) {
     let last = null;
     for (const ext of MESH_EXTS) {
       const outPath = path.join(renderDir(), base + ext);
-      const extra = ['--backend=Manifold'];
+      const extra = ['--backend=Manifold', '--enable=lazy-union'];
       if (ext === '.3mf') extra.push('--export-format', '3mf');
       const result = await runOpenscad({ scadPath, outPath, defines: [], extraArgs: extra });
       if (result.ok) {
