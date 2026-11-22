@@ -5,6 +5,25 @@ All notable changes to ClawSCAD. Versions follow [semver](https://semver.org/).
 `scripts/release.ps1` pulls the release notes for a version straight out of the
 matching `## [x.y.z]` section below, so keep the heading format exact.
 
+## [0.10.3] - 2026-11-21
+
+### Changed
+
+- **Find & Print slices at careful speed.** Every slice now caps the 12 speeds and accelerations
+  listed in `E:\dev-tools\bambu-ctl\hub\careful_speed_p1s.json` ("every P1S slice we make",
+  2026-11-05), the same file the Dvlce3D hub and the puzzle builder read. A value is only ever
+  lowered: 0 (= follow the default), percentages and values under the cap are kept. A missing
+  file, or one with no caps or a cap that is not a number above 0, refuses the slice. Proved with
+  the real CLI: all 12 keys at or under their caps in the G-code (outer wall 120 mm/s, default
+  acceleration 6000 mm/s2); the ring test part went from 20m40s to 24m54s.
+- The slicer option `plateFile` is now `carefulSpeedFile` (same file, it holds both the plate and
+  the caps); the fixture is `tests/fixtures/finder/careful-speed.json`.
+
+### Security
+
+- `minimatch` 9.x and 10.x (build-time, under electron-builder) are overridden to 11.0.9, which
+  fixes GHSA-g3hv-75wg-m249 (Dependabot alert 155). `npm audit`: 0 vulnerabilities.
+
 ## [0.10.2] - 2026-11-21
 
 ### Fixed

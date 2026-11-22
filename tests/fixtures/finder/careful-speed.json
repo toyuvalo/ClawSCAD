@@ -1,0 +1,11 @@
+{
+    "fixture": true,
+    "curr_bed_type": "Textured PEI Plate",
+    "caps": {
+        "initial_layer_speed": 35,
+        "outer_wall_speed": 120,
+        "top_surface_speed": 120,
+        "gap_infill_speed": 120,
+        "default_acceleration": 6000
+    }
+}

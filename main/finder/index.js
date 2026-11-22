@@ -365,7 +365,7 @@ function createFinderFromEnv({ cacheDir, printing, env = process.env, now } = {}
     runner: createFixtureRunner(dir, { env }),
     minIntervalMs,
     config: {
-      slicer: { bambuStudio: path.join(dir, 'bambu-studio.fixture'), presetDir: path.join(dir, 'presets'), petgBase: path.join(dir, 'petg-base.config'), plateFile: path.join(dir, 'plate.json'), assertStaged: path.join(dir, 'assert_staged.py'), settleMs: 0, pollMs: 5 },
+      slicer: { bambuStudio: path.join(dir, 'bambu-studio.fixture'), presetDir: path.join(dir, 'presets'), petgBase: path.join(dir, 'petg-base.config'), carefulSpeedFile: path.join(dir, 'careful-speed.json'), assertStaged: path.join(dir, 'assert_staged.py'), settleMs: 0, pollMs: 5 },
       printer: { bambuCtl: path.join(dir, 'bambu_ctl.py') },
     },
   });

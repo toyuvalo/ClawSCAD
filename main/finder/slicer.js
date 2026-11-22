@@ -11,6 +11,8 @@
 //   - plate: the flattened presets carry no curr_bed_type, so the CLI assumed Cool Plate
 //         (PLA on a 35 C bed, PETG refused). Every slice sets the plate fitted on the
 //         P1S, read from careful_speed_p1s.json; PETG also gets the anti-string values.
+//   - careful speed: the same file caps the speeds and accelerations of every P1S slice we
+//         make (Yuval 2026-11-05), as the hub and the puzzle builder do. Never raised.
 //   - hang: the CLI can write a complete file and never exit. We delete the old
 //         output first, accept the new one once it is a whole zip that has not
 //         changed for `settleMs`, then kill THAT PID. A CLI that exits without a
@@ -45,10 +47,11 @@ const DEFAULTS = {
   bambuStudio: 'C:/Program Files/Bambu Studio/bambu-studio.exe',
   presetDir: 'E:/the-workshop/_3mf/flat-presets-p1s',
   petgBase: 'E:/the-workshop/_3mf/good_project_settings_petg.config',
-  // curr_bed_type = the plate fitted on the P1S. The flattened presets carry no plate type, so
+  // The careful-speed file: `caps` limit the speeds and accelerations of every P1S slice, and
+  // `curr_bed_type` = the plate fitted on the P1S. The flattened presets carry no plate type, so
   // without it the CLI assumes Cool Plate: PLA gets a 35 C bed and PETG (no Cool Plate
   // temperature) is refused with "Filaments are not compatible with the plate type".
-  plateFile: 'E:/dev-tools/bambu-ctl/hub/careful_speed_p1s.json',
+  carefulSpeedFile: 'E:/dev-tools/bambu-ctl/hub/careful_speed_p1s.json',
   assertStaged: 'E:/the-workshop/_3mf/assert_staged.py',
   python: 'python',
   machine: 'machine-p1s.json',
@@ -96,17 +99,51 @@ function firstValue(v) {
 }
 
 /**
+ * min(value, cap), as `_cap_one()` in build_puzzle_3mf.py: keeps 0 (= follow the default),
+ * percentages and anything that is not a number, and never raises a value.
+ */
+function capOne(value, cap) {
+  if (typeof value === 'boolean') return value;
+  const text = String(value).trim();
+  if (text === '' || text.endsWith('%')) return value;
+  const n = Number(text);
+  if (!Number.isFinite(n) || n <= 0 || n <= cap) return value;
+  return typeof value === 'string' ? String(cap) : cap;
+}
+
+/** {bedType, caps} from the careful-speed file. Refuses a missing or bad file: a silent fast slice is the fault. */
+function loadCarefulSpeed(cfg) {
+  const data = readJson(cfg.carefulSpeedFile, 'the careful-speed file');
+  const bad = (why) => new FinderError('slicer-missing', `The careful-speed file (${cfg.carefulSpeedFile}) ${why}.`);
+  const bedType = data && typeof data.curr_bed_type === 'string' ? data.curr_bed_type.trim() : '';
+  if (!bedType) throw bad('has no curr_bed_type, so the slicer cannot know the plate on the P1S');
+  const caps = data.caps;
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps) || !Object.keys(caps).length) throw bad('has no caps');
+  for (const [k, c] of Object.entries(caps)) {
+    if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) throw bad(`has cap ${k}=${JSON.stringify(c)}, which must be a number > 0`);
+  }
+  return { bedType, caps };
+}
+
+/**
  * Write the presets this slice loads into `outDir`: the process preset with the fitted plate
- * type, and for PETG the filament preset (and process) with the anti-string values from the
- * PETG base config. Refuses (throws) rather than slice on a guessed plate or at stock PETG.
- * @returns {{filamentPath:string, processPath:string, bedType:string, antiString:Object<string,string>|null}}
+ * type and the careful-speed caps, and for PETG the filament preset (and process) with the
+ * anti-string values from the PETG base config. Refuses (throws) rather than slice on a
+ * guessed plate, at full speed, or at stock PETG.
+ * @returns {{filamentPath:string, processPath:string, bedType:string, capped:string[], antiString:Object<string,string>|null}}
  */
 function stagePresets(cfg, filament, outDir) {
-  const plate = readJson(cfg.plateFile, 'the fitted-plate file');
-  const bedType = plate && typeof plate.curr_bed_type === 'string' ? plate.curr_bed_type.trim() : '';
-  if (!bedType) throw new FinderError('slicer-missing', `The fitted-plate file (${cfg.plateFile}) has no curr_bed_type, so the slicer cannot know the plate on the P1S.`);
+  const careful = loadCarefulSpeed(cfg);
+  const bedType = careful.bedType;
   const proc = readJson(path.join(cfg.presetDir, cfg.process), 'the P1S process preset');
   proc.curr_bed_type = bedType;
+  const capped = [];
+  for (const [k, cap] of Object.entries(careful.caps)) {
+    if (!Object.prototype.hasOwnProperty.call(proc, k)) continue;
+    const before = JSON.stringify(proc[k]);
+    proc[k] = Array.isArray(proc[k]) ? proc[k].map((v) => capOne(v, cap)) : capOne(proc[k], cap);
+    if (JSON.stringify(proc[k]) !== before) capped.push(k);
+  }
 
   let filamentPath = path.join(cfg.presetDir, filament.file);
   let antiString = null;
@@ -133,7 +170,7 @@ function stagePresets(cfg, filament, outDir) {
   }
   const processPath = path.join(outDir, `process-${filament.type.toLowerCase()}.json`);
   fs.writeFileSync(processPath, JSON.stringify(proc, null, 4));
-  return { filamentPath, processPath, bedType, antiString };
+  return { filamentPath, processPath, bedType, capped, antiString };
 }
 
 function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
@@ -146,7 +183,7 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
       ['the P1S machine preset', path.join(cfg.presetDir, cfg.machine)],
       ['the P1S process preset', path.join(cfg.presetDir, cfg.process)],
       ['the PLA filament preset', path.join(cfg.presetDir, FILAMENT_PRESETS.PLA)],
-      ['the fitted-plate file', cfg.plateFile],
+      ['the careful-speed file', cfg.carefulSpeedFile],
     ];
     return need.filter(([, p]) => !fs.existsSync(p)).map(([what, p]) => `${what} (${p})`);
   }
@@ -329,6 +366,7 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
       estimate,
       filament: presets.antiString ? { type: filament.type, preset: filament.file, antiString: presets.antiString } : { type: filament.type, preset: filament.file },
       bedType: presets.bedType,
+      cappedKeys: presets.capped,
       dims: stagedBounds.dims,
     };
   }
@@ -336,4 +374,4 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
   return { slice, runBambu, missing, readEstimate, config: cfg };
 }
 
-module.exports = { createSlicer, fitProblem, filamentPresetFor, stagePresets, DEFAULTS, BED, FILAMENT_PRESETS, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS };
+module.exports = { createSlicer, fitProblem, filamentPresetFor, stagePresets, capOne, loadCarefulSpeed, DEFAULTS, BED, FILAMENT_PRESETS, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS };

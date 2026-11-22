@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { createPrinter, parseStatus } = require('../main/finder/printer.js');
-const { createSlicer, fitProblem, filamentPresetFor, stagePresets, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS } = require('../main/finder/slicer.js');
+const { createSlicer, fitProblem, filamentPresetFor, stagePresets, capOne, loadCarefulSpeed, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS } = require('../main/finder/slicer.js');
 const { createFixtureRunner } = require('../main/finder/fixture-runner.js');
 const { createFinder } = require('../main/finder/index.js');
 const { createFixtureFetch, makeCubeStl } = require('../main/finder/fixture-fetch.js');
@@ -456,7 +456,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         config: {
           bambuStudio: path.join(FIXTURES_DIR, 'bambu-studio.fixture'),
           presetDir: path.join(FIXTURES_DIR, 'presets'),
-          plateFile: path.join(FIXTURES_DIR, 'plate.json'),
+          carefulSpeedFile: path.join(FIXTURES_DIR, 'careful-speed.json'),
           assertStaged: path.join(FIXTURES_DIR, 'assert_staged.py'),
           settleMs: 0,
           pollMs: 5,
@@ -558,7 +558,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     bambuStudio: path.join(FIXTURES_DIR, 'bambu-studio.fixture'),
     presetDir: path.join(FIXTURES_DIR, 'presets'),
     petgBase: PETG_BASE_FIXTURE,
-    plateFile: path.join(FIXTURES_DIR, 'plate.json'),
+    carefulSpeedFile: path.join(FIXTURES_DIR, 'careful-speed.json'),
     assertStaged: path.join(FIXTURES_DIR, 'assert_staged.py'),
     settleMs: 0,
     pollMs: 5,
@@ -659,9 +659,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       // No fitted plate: refuse every slice, before Bambu Studio starts.
       const before = runner.calls.length;
       const noPlateFile = path.join(ws, 'plate-empty.json');
-      fs.writeFileSync(noPlateFile, JSON.stringify({ curr_bed_type: '  ' }));
+      fs.writeFileSync(noPlateFile, JSON.stringify({ curr_bed_type: '  ', caps: { outer_wall_speed: 120 } }));
       for (const plateFile of [noPlateFile, path.join(ws, 'no-such-plate.json')]) {
-        const noPlate = createSlicer({ runner, config: fixtureSlicerConfig({ plateFile }) });
+        const noPlate = createSlicer({ runner, config: fixtureSlicerConfig({ carefulSpeedFile: plateFile }) });
         for (const trayType of ['PLA', 'PETG']) {
           await assert.rejects(
             () => noPlate.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType }),
@@ -670,22 +670,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         }
       }
       assert.strictEqual(runner.calls.length, before, 'Bambu Studio never started without a plate');
-      assert.ok(createSlicer({ runner, config: fixtureSlicerConfig({ plateFile: path.join(ws, 'no-such-plate.json') }) }).missing().some((m) => /fitted-plate/.test(m)));
+      assert.ok(createSlicer({ runner, config: fixtureSlicerConfig({ carefulSpeedFile: path.join(ws, 'no-such-plate.json') }) }).missing().some((m) => /careful-speed/.test(m)));
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
 
-  await check('slicer: stagePresets keeps the preset array lengths and the process value type', async () => {
+  await check('slicer: stagePresets keeps the preset array lengths and the process value type, and caps the speeds', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawscad-petg-w-'));
     try {
       const presetDir = path.join(dir, 'presets');
       fs.mkdirSync(presetDir);
       fs.writeFileSync(path.join(presetDir, 'filament-petg-basic-x1c.json'), JSON.stringify({ name: 'Bambu PETG Basic @BBL X1C', nozzle_temperature: ['255', '255'], filament_z_hop: ['nil', 'nil'], fan_min_speed: ['20'], nozzle_temperature_initial_layer: ['245', '245'] }));
-      fs.writeFileSync(path.join(presetDir, 'process-p1s-functional.json'), JSON.stringify({ name: 'proc', reduce_crossing_wall: '0', wall_loops: '3' }));
+      fs.writeFileSync(path.join(presetDir, 'process-p1s-functional.json'), JSON.stringify({ name: 'proc', reduce_crossing_wall: '0', wall_loops: '3', outer_wall_speed: ['200', '350'], initial_layer_speed: ['30', '30'], gap_infill_speed: ['0', '0'], top_surface_speed: ['50%', '50%'], default_acceleration: 10000 }));
       const out = path.join(dir, 'out');
       fs.mkdirSync(out);
-      const r = stagePresets({ presetDir, process: 'process-p1s-functional.json', petgBase: PETG_BASE_FIXTURE, plateFile: path.join(FIXTURES_DIR, 'plate.json') }, { type: 'PETG', file: 'filament-petg-basic-x1c.json' }, out);
+      const r = stagePresets({ presetDir, process: 'process-p1s-functional.json', petgBase: PETG_BASE_FIXTURE, carefulSpeedFile: path.join(FIXTURES_DIR, 'careful-speed.json') }, { type: 'PETG', file: 'filament-petg-basic-x1c.json' }, out);
       const fil = JSON.parse(fs.readFileSync(r.filamentPath, 'utf-8'));
       const proc = JSON.parse(fs.readFileSync(r.processPath, 'utf-8'));
       assert.deepStrictEqual(fil.nozzle_temperature, ['241', '241']);
@@ -699,7 +699,55 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       assert.deepStrictEqual(r.antiString, PETG_EXPECTED);
       assert.strictEqual(r.bedType, 'Textured PEI Plate');
       assert.strictEqual(proc.curr_bed_type, 'Textured PEI Plate');
+      assert.deepStrictEqual(proc.outer_wall_speed, ['120', '120'], 'both extruder variants capped');
+      assert.deepStrictEqual(proc.initial_layer_speed, ['30', '30'], 'below the cap is kept, never raised');
+      assert.deepStrictEqual(proc.gap_infill_speed, ['0', '0'], '0 = default is kept');
+      assert.deepStrictEqual(proc.top_surface_speed, ['50%', '50%'], 'a percentage is kept');
+      assert.strictEqual(proc.default_acceleration, 6000, 'a number stays a number');
+      assert.deepStrictEqual(r.capped, ['outer_wall_speed', 'default_acceleration']);
       assert.deepStrictEqual([...PETG_FILAMENT_KEYS, ...PETG_PROCESS_KEYS].sort(), Object.keys(PETG_EXPECTED).sort(), 'the key list is the 8 anti-string keys');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await check('slicer: capOne caps like build_puzzle_3mf _cap_one and never raises', async () => {
+    assert.strictEqual(capOne('200', 120), '120');
+    assert.strictEqual(capOne(200, 120), 120);
+    assert.strictEqual(capOne(' 200 ', 120), '120');
+    assert.strictEqual(capOne('100', 120), '100');
+    assert.strictEqual(capOne('120', 120), '120');
+    assert.strictEqual(capOne('0', 120), '0');
+    assert.strictEqual(capOne('-5', 120), '-5');
+    assert.strictEqual(capOne('50%', 20), '50%');
+    assert.strictEqual(capOne('nil', 120), 'nil');
+    assert.strictEqual(capOne('', 120), '');
+    assert.strictEqual(capOne(true, 1), true);
+    assert.strictEqual(capOne('3', 1.5), '1.5');
+  });
+
+  await check('slicer: a bad careful-speed file refuses every slice before Bambu Studio starts', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawscad-careful-'));
+    try {
+      const file = path.join(dir, 'careful.json');
+      const bads = [
+        { curr_bed_type: 'Textured PEI Plate' },
+        { curr_bed_type: 'Textured PEI Plate', caps: {} },
+        { curr_bed_type: 'Textured PEI Plate', caps: [120] },
+        { curr_bed_type: 'Textured PEI Plate', caps: { outer_wall_speed: 0 } },
+        { curr_bed_type: 'Textured PEI Plate', caps: { outer_wall_speed: -1 } },
+        { curr_bed_type: 'Textured PEI Plate', caps: { outer_wall_speed: '120' } },
+        { curr_bed_type: 'Textured PEI Plate', caps: { outer_wall_speed: true } },
+        { curr_bed_type: 'Textured PEI Plate', caps: { outer_wall_speed: null } },
+      ];
+      for (const bad of bads) {
+        fs.writeFileSync(file, JSON.stringify(bad));
+        assert.throws(() => loadCarefulSpeed({ carefulSpeedFile: file }), (err) => err instanceof FinderError && err.code === 'slicer-missing' && /careful-speed/.test(err.message), JSON.stringify(bad));
+      }
+      fs.writeFileSync(file, 'not json');
+      assert.throws(() => loadCarefulSpeed({ carefulSpeedFile: file }), (err) => err instanceof FinderError && err.code === 'slicer-missing');
+      fs.writeFileSync(file, JSON.stringify({ curr_bed_type: ' Textured PEI Plate ', caps: { outer_wall_speed: 120, default_acceleration: 6000.5 } }));
+      assert.deepStrictEqual(loadCarefulSpeed({ carefulSpeedFile: file }), { bedType: 'Textured PEI Plate', caps: { outer_wall_speed: 120, default_acceleration: 6000.5 } });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

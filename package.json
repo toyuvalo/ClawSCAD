@@ -1,6 +1,6 @@
 {
   "name": "clawscad",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "AI-powered 3D CAD — OpenSCAD + Claude Code with checkpoint branching",
   "main": "main.js",
   "scripts": {
@@ -58,10 +58,10 @@
       "brace-expansion": "^1.1.21"
     },
     "minimatch@9.x": {
-      "brace-expansion": "^2.1.7"
+      ".": "^11.0.9"
     },
     "minimatch@10.x": {
-      "brace-expansion": "^5.0.12"
+      ".": "^11.0.9"
     },
     "anymatch": {
       "picomatch": "^2.3.2"
