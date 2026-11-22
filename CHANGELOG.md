@@ -5,6 +5,22 @@ All notable changes to ClawSCAD. Versions follow [semver](https://semver.org/).
 `scripts/release.ps1` pulls the release notes for a version straight out of the
 matching `## [x.y.z]` section below, so keep the heading format exact.
 
+## [0.10.2] - 2026-11-21
+
+### Fixed
+
+- **Find & Print slices PETG with the anti-string settings.** A PETG tray now slices with the
+  8 values of the shared PETG base (`E:\the-workshop\_3mf\good_project_settings_petg.config`):
+  240 C nozzle, retraction 1 mm at 40 mm/s, deretraction 30 mm/s, z-hop 0.2 mm, fan 30-60 %,
+  avoid crossing walls. The values are read from that file at slice time; the slicer holds only
+  the key names. A missing or incomplete base refuses the PETG slice instead of printing stock.
+- **Find & Print slices for the plate fitted on the P1S.** The flattened presets carry no plate
+  type, so the Bambu Studio CLI assumed Cool Plate: PLA got a 35 C bed on the Textured PEI plate,
+  and PETG was refused ("Filaments are not compatible with the plate type"), so a PETG tray could
+  never slice. Every slice now sets `curr_bed_type` from
+  `E:\dev-tools\bambu-ctl\hub\careful_speed_p1s.json` (Textured PEI Plate: PLA 55 C, PETG 70 C).
+  Proved with the real CLI on the trimmer-dock ring test part.
+
 ## [0.10.1] - 2026-11-21
 
 ### Fixed

@@ -8,6 +8,9 @@
 //   - #6/#8 the part is centred on the bed centre (128,128) with its base on Z=0
 //         BEFORE the CLI sees it, and `--arrange 0` is passed, so nothing is
 //         rotated or moved off the plate.
+//   - plate: the flattened presets carry no curr_bed_type, so the CLI assumed Cool Plate
+//         (PLA on a 35 C bed, PETG refused). Every slice sets the plate fitted on the
+//         P1S, read from careful_speed_p1s.json; PETG also gets the anti-string values.
 //   - hang: the CLI can write a complete file and never exit. We delete the old
 //         output first, accept the new one once it is a whole zip that has not
 //         changed for `settleMs`, then kill THAT PID. A CLI that exits without a
@@ -31,9 +34,21 @@ const MAX_Z = 250;
 const EXCLUDE = { x: 18, y: 28 }; // P1S bed_exclude_area, front-left corner
 const FILAMENT_PRESETS = { PLA: 'filament-pla-x1c.json', PETG: 'filament-petg-basic-x1c.json', 'PETG-CF': 'filament-petg-cf-x1c.json' };
 
+// The PETG anti-string settings (PETG_ANTI_STRING in E:\the-workshop\_3mf\slice_6a_bed_tray.py,
+// proven on the antenna-saver reprint 2026-11-21). The stock PETG preset prints at 255 C and
+// strings. The VALUES are read from the shared PETG base config at slice time, so this file
+// holds only the key names and never a second copy of the numbers.
+const PETG_FILAMENT_KEYS = ['nozzle_temperature', 'filament_retraction_length', 'filament_retraction_speed', 'filament_deretraction_speed', 'filament_z_hop', 'fan_min_speed', 'fan_max_speed'];
+const PETG_PROCESS_KEYS = ['reduce_crossing_wall'];
+
 const DEFAULTS = {
   bambuStudio: 'C:/Program Files/Bambu Studio/bambu-studio.exe',
   presetDir: 'E:/the-workshop/_3mf/flat-presets-p1s',
+  petgBase: 'E:/the-workshop/_3mf/good_project_settings_petg.config',
+  // curr_bed_type = the plate fitted on the P1S. The flattened presets carry no plate type, so
+  // without it the CLI assumes Cool Plate: PLA gets a 35 C bed and PETG (no Cool Plate
+  // temperature) is refused with "Filaments are not compatible with the plate type".
+  plateFile: 'E:/dev-tools/bambu-ctl/hub/careful_speed_p1s.json',
   assertStaged: 'E:/the-workshop/_3mf/assert_staged.py',
   python: 'python',
   machine: 'machine-p1s.json',
@@ -65,6 +80,62 @@ function filamentPresetFor(trayType) {
   return Object.prototype.hasOwnProperty.call(FILAMENT_PRESETS, key) ? { type: key, file: FILAMENT_PRESETS[key] } : null;
 }
 
+function readJson(file, what) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch (err) {
+    throw new FinderError('slicer-missing', `Slicing could not read ${what} (${file}): ${err.message}`);
+  }
+}
+
+/** The first value of a config entry, as the string Bambu Studio stores; null when unset. */
+function firstValue(v) {
+  const one = Array.isArray(v) ? v[0] : v;
+  if (one === undefined || one === null || one === '' || one === 'nil') return null;
+  return String(one);
+}
+
+/**
+ * Write the presets this slice loads into `outDir`: the process preset with the fitted plate
+ * type, and for PETG the filament preset (and process) with the anti-string values from the
+ * PETG base config. Refuses (throws) rather than slice on a guessed plate or at stock PETG.
+ * @returns {{filamentPath:string, processPath:string, bedType:string, antiString:Object<string,string>|null}}
+ */
+function stagePresets(cfg, filament, outDir) {
+  const plate = readJson(cfg.plateFile, 'the fitted-plate file');
+  const bedType = plate && typeof plate.curr_bed_type === 'string' ? plate.curr_bed_type.trim() : '';
+  if (!bedType) throw new FinderError('slicer-missing', `The fitted-plate file (${cfg.plateFile}) has no curr_bed_type, so the slicer cannot know the plate on the P1S.`);
+  const proc = readJson(path.join(cfg.presetDir, cfg.process), 'the P1S process preset');
+  proc.curr_bed_type = bedType;
+
+  let filamentPath = path.join(cfg.presetDir, filament.file);
+  let antiString = null;
+  if (filament.type === 'PETG') {
+    const base = readJson(cfg.petgBase, 'the PETG base settings');
+    const fil = readJson(path.join(cfg.presetDir, FILAMENT_PRESETS.PETG), 'the PETG filament preset');
+    antiString = {};
+    const take = (k) => {
+      const v = firstValue(base[k]);
+      if (v === null) throw new FinderError('slicer-missing', `The PETG base settings (${cfg.petgBase}) have no ${k}, so PETG would print with the stock settings. Rebuild the base.`);
+      antiString[k] = v;
+      return v;
+    };
+    for (const k of PETG_FILAMENT_KEYS) {
+      const v = take(k);
+      fil[k] = new Array(Array.isArray(fil[k]) && fil[k].length ? fil[k].length : 1).fill(v);
+    }
+    for (const k of PETG_PROCESS_KEYS) {
+      const v = take(k);
+      proc[k] = Array.isArray(proc[k]) ? new Array(proc[k].length || 1).fill(v) : v;
+    }
+    filamentPath = path.join(outDir, 'filament-petg-anti-string.json');
+    fs.writeFileSync(filamentPath, JSON.stringify(fil, null, 4));
+  }
+  const processPath = path.join(outDir, `process-${filament.type.toLowerCase()}.json`);
+  fs.writeFileSync(processPath, JSON.stringify(proc, null, 4));
+  return { filamentPath, processPath, bedType, antiString };
+}
+
 function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const cfg = { ...DEFAULTS, ...config };
 
@@ -75,6 +146,7 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
       ['the P1S machine preset', path.join(cfg.presetDir, cfg.machine)],
       ['the P1S process preset', path.join(cfg.presetDir, cfg.process)],
       ['the PLA filament preset', path.join(cfg.presetDir, FILAMENT_PRESETS.PLA)],
+      ['the fitted-plate file', cfg.plateFile],
     ];
     return need.filter(([, p]) => !fs.existsSync(p)).map(([what, p]) => `${what} (${p})`);
   }
@@ -201,6 +273,9 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
     if (!isReallyInside(path.join(workspaceDir, 'renders'), outDir)) throw new FinderError('path', 'The slicing folder is outside the workspace.');
     fs.mkdirSync(outDir, { recursive: true });
 
+    const presets = stagePresets(cfg, filament, outDir);
+    if (presets.antiString) onProgress(`Using the PETG anti-string settings (${presets.antiString.nozzle_temperature} C nozzle)`);
+
     onProgress('Placing it on the bed');
     const staged = centredOn(mesh, CENTRE, CENTRE);
     const stagedBounds = bounds(staged);
@@ -217,8 +292,8 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
     onProgress('Building the Bambu project');
     await runBambu(
       [
-        '--load-settings', `${path.join(cfg.presetDir, cfg.machine)};${path.join(cfg.presetDir, cfg.process)}`,
-        '--load-filaments', path.join(cfg.presetDir, filament.file),
+        '--load-settings', `${path.join(cfg.presetDir, cfg.machine)};${presets.processPath}`,
+        '--load-filaments', presets.filamentPath,
         '--load-assemble-list', list,
         '--arrange', '0',
         '--export-3mf', path.basename(proj),
@@ -252,7 +327,8 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
       name,
       gcode3mf: toRel(workspaceDir, gcode),
       estimate,
-      filament: { type: filament.type, preset: filament.file },
+      filament: presets.antiString ? { type: filament.type, preset: filament.file, antiString: presets.antiString } : { type: filament.type, preset: filament.file },
+      bedType: presets.bedType,
       dims: stagedBounds.dims,
     };
   }
@@ -260,4 +336,4 @@ function createSlicer({ runner, config = {}, now = () => Date.now(), sleep = (ms
   return { slice, runBambu, missing, readEstimate, config: cfg };
 }
 
-module.exports = { createSlicer, fitProblem, filamentPresetFor, DEFAULTS, BED, FILAMENT_PRESETS };
+module.exports = { createSlicer, fitProblem, filamentPresetFor, stagePresets, DEFAULTS, BED, FILAMENT_PRESETS, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS };

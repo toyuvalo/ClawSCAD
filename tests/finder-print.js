@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { createPrinter, parseStatus } = require('../main/finder/printer.js');
-const { createSlicer, fitProblem, filamentPresetFor } = require('../main/finder/slicer.js');
+const { createSlicer, fitProblem, filamentPresetFor, stagePresets, PETG_FILAMENT_KEYS, PETG_PROCESS_KEYS } = require('../main/finder/slicer.js');
 const { createFixtureRunner } = require('../main/finder/fixture-runner.js');
 const { createFinder } = require('../main/finder/index.js');
 const { createFixtureFetch, makeCubeStl } = require('../main/finder/fixture-fetch.js');
@@ -456,6 +456,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         config: {
           bambuStudio: path.join(FIXTURES_DIR, 'bambu-studio.fixture'),
           presetDir: path.join(FIXTURES_DIR, 'presets'),
+          plateFile: path.join(FIXTURES_DIR, 'plate.json'),
           assertStaged: path.join(FIXTURES_DIR, 'assert_staged.py'),
           settleMs: 0,
           pollMs: 5,
@@ -535,6 +536,172 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       );
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // slicer: PETG uses the anti-string values from the PETG base config
+  // ───────────────────────────────────────────────────────────────────────────
+
+  const PETG_BASE_FIXTURE = path.join(FIXTURES_DIR, 'petg-base.config');
+  const PETG_EXPECTED = {
+    nozzle_temperature: '241',
+    filament_retraction_length: '1.1',
+    filament_retraction_speed: '41',
+    filament_deretraction_speed: '31',
+    filament_z_hop: '0.21',
+    fan_min_speed: '31',
+    fan_max_speed: '61',
+    reduce_crossing_wall: '1',
+  };
+  const fixtureSlicerConfig = (extra = {}) => ({
+    bambuStudio: path.join(FIXTURES_DIR, 'bambu-studio.fixture'),
+    presetDir: path.join(FIXTURES_DIR, 'presets'),
+    petgBase: PETG_BASE_FIXTURE,
+    plateFile: path.join(FIXTURES_DIR, 'plate.json'),
+    assertStaged: path.join(FIXTURES_DIR, 'assert_staged.py'),
+    settleMs: 0,
+    pollMs: 5,
+    ...extra,
+  });
+
+  await check('slicer: a PETG slice loads anti-string presets built from the PETG base, PLA does not, both get the fitted plate', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'clawscad-petg-'));
+    try {
+      const finder = createFinder({ cacheDir: path.join(ws, '.cache'), fetchImpl: createFixtureFetch(FIXTURES_DIR), minIntervalMs: 0 });
+      const dl = await finder.download({ workspaceDir: ws, site: 'printables', id: '543553', fileId: '9990001' });
+      const detail = { site: 'printables', siteId: '543553', title: 'Gridfinity Storage Box' };
+      const runner = createFixtureRunner(FIXTURES_DIR);
+      const slicer = createSlicer({ runner, config: fixtureSlicerConfig() });
+
+      const notes = [];
+      const res = await slicer.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'petg', onProgress: (m) => notes.push(m) });
+      assert.strictEqual(res.ok, true);
+      assert.strictEqual(res.filament.type, 'PETG');
+      assert.deepStrictEqual(res.filament.antiString, PETG_EXPECTED);
+      assert.ok(notes.some((m) => /anti-string/.test(m) && m.includes('241 C')), notes.join(' | '));
+
+      const outDir = path.dirname(path.join(ws, res.gcode3mf));
+      const filPath = path.join(outDir, 'filament-petg-anti-string.json');
+      const procPath = path.join(outDir, 'process-petg.json');
+      const fil = JSON.parse(fs.readFileSync(filPath, 'utf-8'));
+      const proc = JSON.parse(fs.readFileSync(procPath, 'utf-8'));
+      for (const k of ['nozzle_temperature', 'filament_retraction_length', 'filament_retraction_speed', 'filament_deretraction_speed', 'filament_z_hop', 'fan_min_speed', 'fan_max_speed']) {
+        assert.deepStrictEqual(fil[k], [PETG_EXPECTED[k]], k);
+      }
+      assert.strictEqual(fil.fixture, true, 'the rest of the PETG preset is kept');
+      assert.strictEqual(proc.reduce_crossing_wall, '1');
+      assert.strictEqual(proc.fixture, true, 'the rest of the process preset is kept');
+      assert.strictEqual(proc.curr_bed_type, 'Textured PEI Plate');
+      assert.strictEqual(res.bedType, 'Textured PEI Plate');
+
+      const assemble = runner.calls.filter((c) => c.file === 'bambu-studio.fixture')[0].args;
+      const settings = assemble[assemble.indexOf('--load-settings') + 1].split(';');
+      assert.strictEqual(path.resolve(settings[1]), path.resolve(procPath));
+      assert.strictEqual(path.resolve(assemble[assemble.indexOf('--load-filaments') + 1]), path.resolve(filPath));
+
+      // PLA: the flattened presets as they are, and no anti-string files.
+      const plaRunner = createFixtureRunner(FIXTURES_DIR);
+      const plaRes = await createSlicer({ runner: plaRunner, config: fixtureSlicerConfig() }).slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'PLA' });
+      assert.strictEqual(plaRes.filament.antiString, undefined);
+      const plaDir = path.dirname(path.join(ws, plaRes.gcode3mf));
+      assert.ok(!fs.existsSync(path.join(plaDir, 'filament-petg-anti-string.json')));
+      const plaArgs = plaRunner.calls.filter((c) => c.file === 'bambu-studio.fixture')[0].args;
+      assert.strictEqual(path.resolve(plaArgs[plaArgs.indexOf('--load-filaments') + 1]), path.resolve(path.join(FIXTURES_DIR, 'presets', 'filament-pla-x1c.json')));
+      const plaProcPath = path.join(plaDir, 'process-pla.json');
+      assert.strictEqual(path.resolve(plaArgs[plaArgs.indexOf('--load-settings') + 1].split(';')[1]), path.resolve(plaProcPath));
+      const plaProc = JSON.parse(fs.readFileSync(plaProcPath, 'utf-8'));
+      assert.strictEqual(plaProc.curr_bed_type, 'Textured PEI Plate', 'PLA gets the fitted plate too');
+      assert.strictEqual(plaProc.reduce_crossing_wall, undefined, 'PLA gets no PETG keys');
+      assert.strictEqual(plaRes.bedType, 'Textured PEI Plate');
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  await check('slicer: PETG refuses to slice at stock settings when the PETG base is missing or incomplete; no plate refuses all', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'clawscad-petg-miss-'));
+    try {
+      const finder = createFinder({ cacheDir: path.join(ws, '.cache'), fetchImpl: createFixtureFetch(FIXTURES_DIR), minIntervalMs: 0 });
+      const dl = await finder.download({ workspaceDir: ws, site: 'printables', id: '543553', fileId: '9990001' });
+      const detail = { site: 'printables', siteId: '543553', title: 'Gridfinity Storage Box' };
+
+      const runner = createFixtureRunner(FIXTURES_DIR);
+      const gone = createSlicer({ runner, config: fixtureSlicerConfig({ petgBase: path.join(ws, 'no-such-base.config') }) });
+      await assert.rejects(
+        () => gone.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'PETG' }),
+        (err) => err instanceof FinderError && err.code === 'slicer-missing' && /PETG base/.test(err.message)
+      );
+      assert.strictEqual(runner.calls.filter((c) => c.file === 'bambu-studio.fixture').length, 0, 'Bambu Studio never started');
+
+      const partial = JSON.parse(fs.readFileSync(PETG_BASE_FIXTURE, 'utf-8'));
+      delete partial.filament_z_hop;
+      const partialPath = path.join(ws, 'partial-base.config');
+      fs.writeFileSync(partialPath, JSON.stringify(partial));
+      const half = createSlicer({ runner, config: fixtureSlicerConfig({ petgBase: partialPath }) });
+      await assert.rejects(
+        () => half.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'PETG' }),
+        (err) => err instanceof FinderError && err.code === 'slicer-missing' && /filament_z_hop/.test(err.message)
+      );
+
+      const nil = { ...partial, filament_z_hop: ['nil'] };
+      fs.writeFileSync(partialPath, JSON.stringify(nil));
+      await assert.rejects(
+        () => half.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'PETG' }),
+        (err) => err instanceof FinderError && /filament_z_hop/.test(err.message)
+      );
+      assert.strictEqual(runner.calls.filter((c) => c.file === 'bambu-studio.fixture').length, 0, 'Bambu Studio never started');
+
+      // A missing base does not block PLA.
+      const plaRes = await gone.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType: 'PLA' });
+      assert.strictEqual(plaRes.ok, true);
+
+      // No fitted plate: refuse every slice, before Bambu Studio starts.
+      const before = runner.calls.length;
+      const noPlateFile = path.join(ws, 'plate-empty.json');
+      fs.writeFileSync(noPlateFile, JSON.stringify({ curr_bed_type: '  ' }));
+      for (const plateFile of [noPlateFile, path.join(ws, 'no-such-plate.json')]) {
+        const noPlate = createSlicer({ runner, config: fixtureSlicerConfig({ plateFile }) });
+        for (const trayType of ['PLA', 'PETG']) {
+          await assert.rejects(
+            () => noPlate.slice({ workspaceDir: ws, detail, relPath: dl.path, trayType }),
+            (err) => err instanceof FinderError && err.code === 'slicer-missing' && /plate/.test(err.message)
+          );
+        }
+      }
+      assert.strictEqual(runner.calls.length, before, 'Bambu Studio never started without a plate');
+      assert.ok(createSlicer({ runner, config: fixtureSlicerConfig({ plateFile: path.join(ws, 'no-such-plate.json') }) }).missing().some((m) => /fitted-plate/.test(m)));
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  await check('slicer: stagePresets keeps the preset array lengths and the process value type', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawscad-petg-w-'));
+    try {
+      const presetDir = path.join(dir, 'presets');
+      fs.mkdirSync(presetDir);
+      fs.writeFileSync(path.join(presetDir, 'filament-petg-basic-x1c.json'), JSON.stringify({ name: 'Bambu PETG Basic @BBL X1C', nozzle_temperature: ['255', '255'], filament_z_hop: ['nil', 'nil'], fan_min_speed: ['20'], nozzle_temperature_initial_layer: ['245', '245'] }));
+      fs.writeFileSync(path.join(presetDir, 'process-p1s-functional.json'), JSON.stringify({ name: 'proc', reduce_crossing_wall: '0', wall_loops: '3' }));
+      const out = path.join(dir, 'out');
+      fs.mkdirSync(out);
+      const r = stagePresets({ presetDir, process: 'process-p1s-functional.json', petgBase: PETG_BASE_FIXTURE, plateFile: path.join(FIXTURES_DIR, 'plate.json') }, { type: 'PETG', file: 'filament-petg-basic-x1c.json' }, out);
+      const fil = JSON.parse(fs.readFileSync(r.filamentPath, 'utf-8'));
+      const proc = JSON.parse(fs.readFileSync(r.processPath, 'utf-8'));
+      assert.deepStrictEqual(fil.nozzle_temperature, ['241', '241']);
+      assert.deepStrictEqual(fil.filament_z_hop, ['0.21', '0.21']);
+      assert.deepStrictEqual(fil.fan_min_speed, ['31']);
+      assert.deepStrictEqual(fil.fan_max_speed, ['61'], 'a key the preset lacks is added');
+      assert.deepStrictEqual(fil.nozzle_temperature_initial_layer, ['245', '245'], 'keys outside the list are untouched');
+      assert.strictEqual(fil.name, 'Bambu PETG Basic @BBL X1C');
+      assert.strictEqual(proc.reduce_crossing_wall, '1');
+      assert.strictEqual(proc.wall_loops, '3');
+      assert.deepStrictEqual(r.antiString, PETG_EXPECTED);
+      assert.strictEqual(r.bedType, 'Textured PEI Plate');
+      assert.strictEqual(proc.curr_bed_type, 'Textured PEI Plate');
+      assert.deepStrictEqual([...PETG_FILAMENT_KEYS, ...PETG_PROCESS_KEYS].sort(), Object.keys(PETG_EXPECTED).sort(), 'the key list is the 8 anti-string keys');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
