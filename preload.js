@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // Export
   exportModel: (format) => ipcRenderer.invoke('app:export', format),
+  exportParts: (format) => ipcRenderer.invoke('app:export-parts', format),
 
   // Path bar / recent / file browser
   listRecentPaths: () => ipcRenderer.invoke('app:list-recent'),

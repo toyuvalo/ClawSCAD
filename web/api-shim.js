@@ -190,6 +190,13 @@ export function createApiShim(opts = {}) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ file, values, format }),
       }),
+    modelParts: (file) => json(`/api/model/parts?file=${encodeURIComponent(file)}`),
+    exportParts: (file, values, format) =>
+      json('/api/model/export-parts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file, values, format }),
+      }),
 
     // ── pipeline ──────────────────────────────────────────────────────────
     getPipelineBackends: () => json('/api/pipeline/backends'),

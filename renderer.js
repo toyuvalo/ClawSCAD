@@ -2633,6 +2633,18 @@ document.querySelectorAll('[data-export]').forEach((btn) => {
   });
 });
 
+document.querySelectorAll('[data-export-parts]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const result = await window.api.exportParts(btn.dataset.exportParts);
+    if (result && result.parts) {
+      showToast(`Exported ${result.parts.length} parts to ${result.path}`, 'success');
+    } else if (result && result.error) {
+      showRenderError(result.error, result.fault || 'model');
+      showToast(`Parts export failed: ${result.error.substring(0, 80)}`, 'error');
+    }
+  });
+});
+
 // OpenSCAD runs for minutes on a boolean-heavy export; reuse the overlay the
 // app already has for exactly this shape of wait.
 window.api.onExportStart(({ format, file }) => {

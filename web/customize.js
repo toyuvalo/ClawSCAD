@@ -74,7 +74,11 @@ export function mountCustomize(ctx, api, showToast) {
   const stlBtn = button('cz-export-stl', 'cz-btn', 'STL');
   const mfBtn = button('cz-export-3mf', 'cz-btn cz-primary', 'Download 3MF');
   const resetBtn = button('cz-reset', 'cz-btn', 'Reset');
-  actions.append(resetBtn, el('span', 'cz-spacer'), status, stlBtn, mfBtn);
+  // Shown only for a multi-part model (a `part` selector + `// @parts`): one
+  // STL per part, so a pin and the body it fits print as separate objects.
+  const partsBtn = button('cz-export-parts', 'cz-btn', 'Parts STL');
+  partsBtn.hidden = true;
+  actions.append(resetBtn, el('span', 'cz-spacer'), status, partsBtn, stlBtn, mfBtn);
 
   root.append(head, pickRow, body, actions);
 
@@ -82,7 +86,7 @@ export function mountCustomize(ctx, api, showToast) {
 
   function setBusy(on, message) {
     busy = on;
-    for (const b of [mfBtn, stlBtn, resetBtn, refreshBtn, picker]) b.disabled = on;
+    for (const b of [mfBtn, stlBtn, partsBtn, resetBtn, refreshBtn, picker]) b.disabled = on;
     if (message !== undefined) status.textContent = message;
   }
 
@@ -126,6 +130,16 @@ export function mountCustomize(ctx, api, showToast) {
         return;
       }
       current = info;
+      current.parts = null;
+      try {
+        const pr = typeof api.modelParts === 'function' ? await api.modelParts(file) : null;
+        current.parts = (pr && pr.ok && pr.parts) || null;
+      } catch {}
+      partsBtn.hidden = !current.parts;
+      if (current.parts) {
+        partsBtn.textContent = `Parts STL (${current.parts.parts.length})`;
+        partsBtn.title = `One STL each: ${current.parts.parts.join(', ')}`;
+      }
       values = {};
       for (const p of info.parameters) values[p.name] = p.value;
       renderFields();
@@ -322,6 +336,39 @@ export function mountCustomize(ctx, api, showToast) {
     }
   }
 
+  async function saveHref(href) {
+    if (typeof api.download === 'function') return api.download(href);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function exportParts() {
+    if (!current || !current.parts || busy) return;
+    const n = current.parts.parts.length;
+    setBusy(true, `Building ${n} part STLs…`);
+    try {
+      const out = await api.exportParts(current.file, values, 'stl');
+      if (!out || !out.ok) {
+        const msg = (out && out.error) || 'Parts export failed.';
+        setBusy(false, msg);
+        showToast(msg, 'error');
+        return;
+      }
+      for (const p of out.parts) {
+        await saveHref(`${apiBase}/api/model/download?path=${encodeURIComponent(p.path)}`);
+      }
+      setBusy(false, `${out.parts.length} part STLs ready: ${out.parts.map((p) => p.part).join(', ')}`);
+      showToast(`${out.parts.length} part STLs downloaded`, 'success');
+    } catch (err) {
+      setBusy(false, String((err && err.message) || err));
+    }
+  }
+
+  partsBtn.addEventListener('click', exportParts);
   picker.addEventListener('change', () => selectModel(picker.value));
   refreshBtn.addEventListener('click', () => loadModels(picker.value));
   mfBtn.addEventListener('click', () => exportModel('3mf'));

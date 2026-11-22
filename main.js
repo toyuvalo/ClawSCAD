@@ -6,6 +6,7 @@ const pty = require('node-pty');
 const chokidar = require('chokidar');
 const { execFile, spawn } = require('child_process');
 const { terminalEnv } = require('./main/terminal-env.js');
+const { parseParts, partDefine, partFileName } = require('./main/scad-parts.js');
 
 // Single source of truth for the app version — surfaced over IPC as
 // app:get-version and sent in the MCP handshake, so neither can drift.
@@ -453,6 +454,16 @@ color("#44cc88", 0.8) transparent_cover();
 \`\`\`
 Supported formats: named colors (CSS/SVG names like "Red", "SteelBlue", "Gold"), \`[r,g,b]\` floats 0-1, \`[r,g,b,a]\` with alpha, hex \`"#rrggbb"\`, \`"#rrggbbaa"\`.
 When the user asks to change colors, create a new file (never modify the old one) with the color changes.
+
+## Multi-part models — separate parts, one file
+When a model is more than one printed piece (pins, pegs, lids, clips), keep every part in ONE .scad as its own module and select one with a top-level \`part\` variable plus an \`@parts\` line, both before the first module:
+\`\`\`scad
+// @parts frame pegs
+part = "assembly"; // [assembly, frame, pegs, plate]
+\`\`\`
+- \`assembly\` = the object in use, every part in its working position. \`plate\` = every part laid out flat on one print bed. Each name in \`@parts\` = that part alone, in its print orientation.
+- Never fuse a separate part into another in any view: a peg that sits in a hole is drawn in the hole, not unioned with the frame.
+- The app's **Parts** export writes one STL per \`@parts\` name (\`<model>-<part>.stl\`, with \`-D part="<name>"\`). Check each part's bounding box with \`-D 'part="<name>"'\` on the CLI.
 
 ## Workflow
 1. Read \`active.scad\` to understand the current model
@@ -1833,6 +1844,56 @@ ipcMain.handle('app:export', async (event, format) => {
       resolve(payload);
     });
   });
+});
+
+// Multi-part export: a model with a `part` selector and `// @parts a b` (see
+// main/scad-parts.js) writes one file per part, `<model>-<part>.<ext>`, into a
+// folder the user picks. One OpenSCAD run per part, in order; the first
+// failure stops the set and names the part, so a partial set never looks whole.
+ipcMain.handle('app:export-parts', async (event, format) => {
+  const ctx = getCtx(event);
+  if (!ctx) return { error: 'No window' };
+  const cp = ctx.state.active && ctx.state.checkpoints[ctx.state.active];
+  if (!cp) return { error: 'Nothing to export — select a checkpoint first.' };
+  const scadPath = path.join(ctx.workspaceDir, cp.file);
+  if (!fs.existsSync(scadPath)) return { error: `${cp.file} is no longer on disk.` };
+  const info = parseParts(fs.readFileSync(scadPath, 'utf-8'));
+  if (!info) {
+    return { error: `${cp.file} declares no parts. Add a part selector and a "// @parts a b" line.` };
+  }
+  const ext = format === '3mf' ? '.3mf' : '.stl';
+
+  const result = await dialog.showOpenDialog(ctx.window, {
+    title: `Export ${info.parts.length} parts (${info.parts.join(', ')}) — pick a folder`,
+    defaultPath: path.join(ctx.workspaceDir, 'exports'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths.length) return { canceled: true };
+  const outDir = result.filePaths[0];
+
+  const written = [];
+  for (const name of info.parts) {
+    const target = path.join(outDir, partFileName(cp.file, name, ext));
+    ctxSend(ctx, 'export:start', { format, file: `${cp.file} [${name}]`, target });
+    const args = [...manifoldArgs(), '-D', partDefine(info.variable, name), '-o', target, scadPath];
+    if (ext === '.3mf') args.splice(args.length - 1, 0, '--export-format', '3mf');
+    const res = await new Promise((resolve) => {
+      execFile(getOpenscadBin(), args, { timeout: 300000, env: openscadEnv(), windowsHide: true }, (err, stdout, stderr) => {
+        let size = 0;
+        try { size = fs.statSync(target).size; } catch {}
+        if (err || !size) {
+          resolve({ error: `${name}: ${stderr || (err && err.message) || 'OpenSCAD wrote nothing'}`, fault: err ? classifyRenderFailure(err, target) : 'model' });
+        } else resolve({ path: target, bytes: size });
+      });
+    });
+    if (res.error) {
+      ctxSend(ctx, 'export:done', { format, ...res });
+      return { ...res, done: written };
+    }
+    written.push({ part: name, ...res });
+  }
+  ctxSend(ctx, 'export:done', { format, path: outDir });
+  return { path: outDir, parts: written };
 });
 
 // Recent paths management

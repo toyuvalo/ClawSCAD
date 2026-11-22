@@ -5,6 +5,23 @@ All notable changes to ClawSCAD. Versions follow [semver](https://semver.org/).
 `scripts/release.ps1` pulls the release notes for a version straight out of the
 matching `## [x.y.z]` section below, so keep the heading format exact.
 
+## [0.10.0] - 2026-11-21
+
+### Added
+
+- **Multi-part models export one file per part.** A model declares its parts with a top-level
+  selector and an `@parts` line, both before the first module:
+  `// @parts frame pegs` and `part = "assembly"; // [assembly, frame, pegs, plate]`.
+  `main/scad-parts.js` (pure, tested by `tests/scad-parts.js`) finds them. The desktop header has
+  a **Parts** button (`app:export-parts`): pick a folder, and it writes `<model>-<part>.stl` for
+  each part, one OpenSCAD run with `-D part="<name>"` each. The web Customize panel shows a
+  **Parts STL (n)** button for such a model (`GET /api/model/parts`,
+  `POST /api/model/export-parts`) and keeps the other Customize values. The first failed part
+  stops the set and is named. The `part` selector is also a normal Customize dropdown, so it is
+  the part picker.
+- The workspace `CLAUDE.md` the app writes now describes the convention, so new models keep
+  pins, pegs and lids as separate parts instead of fusing them into the body.
+
 ## [0.9.1] - 2026-11-20
 
 ### Fixed

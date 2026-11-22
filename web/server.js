@@ -37,6 +37,7 @@ const { mergeState } = require('../main/composer.js');
 const { _internal: uploadInternals } = require('../main/uploads.js');
 const { createFinderFromEnv } = require('../main/finder/index.js');
 const { createBuildParser, BUILD_SYSTEM_PROMPT } = require('../main/build-stream.js');
+const { parseParts, partDefine, partFileName } = require('../main/scad-parts.js');
 
 // scad-params.js is an ES module because the BROWSER bundle imports it too —
 // one parser, not a server copy and a client copy that drift. This server is
@@ -1202,6 +1203,55 @@ async function renderModel({ file, values, format }) {
   };
 }
 
+/** The parts a model declares (main/scad-parts.js), or null for a one-piece model. */
+function modelParts(file) {
+  const resolved = containedInWorkspace(file);
+  if (!resolved || !resolved.toLowerCase().endsWith('.scad')) {
+    return { ok: false, error: 'That is not a .scad file inside this workspace.' };
+  }
+  try {
+    return { ok: true, parts: parseParts(fs.readFileSync(resolved, 'utf-8')) };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+/** Export every declared part to its own file: `<model>-<part>.<ext>`, one
+ *  OpenSCAD run each, in order. The Customize values still apply, except the
+ *  part selector itself, which each run sets. Stops at the first failure and
+ *  says which part it was — a half-exported set must not look complete. */
+async function exportModelParts({ file, values, format }) {
+  const info = modelParams(file);
+  if (!info.ok) return info;
+  const fmt = OPENSCAD_EXPORT.get(String(format || 'stl').toLowerCase());
+  if (!fmt || fmt.ext === '.png') return { ok: false, error: `Parts export needs stl or 3mf, not ${format}` };
+  const pinfo = modelParts(file);
+  if (!pinfo.ok) return pinfo;
+  if (!pinfo.parts) return { ok: false, error: 'This model declares no parts (see `// @parts` in the docs).' };
+  const { variable, parts } = pinfo.parts;
+
+  const scadPath = containedInWorkspace(file);
+  const rest = { ...(values || {}) };
+  delete rest[variable];
+  const defines = buildDefineArgs(info.parameters, rest);
+  const extra = ['--backend=Manifold'];
+  if (fmt.ext === '.3mf') extra.push('--export-format', '3mf');
+
+  const outputs = [];
+  for (const name of parts) {
+    const outPath = path.join(renderDir(), partFileName(scadPath, name, fmt.ext));
+    const result = await runOpenscad({
+      scadPath,
+      outPath,
+      defines: [...defines, '-D', partDefine(variable, name)],
+      extraArgs: extra,
+    });
+    if (!result.ok) return { ok: false, part: name, error: `${name}: ${result.error}`, done: outputs };
+    outputs.push({ part: name, path: relToWorkspace(outPath), bytes: result.size });
+  }
+  return { ok: true, variable, parts: outputs };
+}
+
 // ── the Workbench's mesh: find one, or make one ───────────────────────────
 //
 // The desktop app renders on every save through a local OpenSCAD process and
@@ -1605,6 +1655,17 @@ async function route(req, res, url) {
   if (p === '/api/model/params' && method === 'GET') {
     const info = modelParams(url.searchParams.get('file') || '');
     return sendJson(res, info.ok ? 200 : 400, info);
+  }
+
+  if (p === '/api/model/parts' && method === 'GET') {
+    const info = modelParts(url.searchParams.get('file') || '');
+    return sendJson(res, info.ok ? 200 : 400, info);
+  }
+
+  if (p === '/api/model/export-parts' && method === 'POST') {
+    const body = (await readJsonBody(req).catch(() => ({}))) || {};
+    const out = await exportModelParts({ file: body.file, values: body.values, format: body.format || 'stl' });
+    return sendJson(res, out.ok ? 200 : 400, out);
   }
 
   if (p === '/api/model/source' && method === 'GET') {
