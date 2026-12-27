@@ -5,7 +5,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
+import * as monaco from 'monaco-editor/editor/editor.api.js';
 // bus.js has no side effects at import time (plain object + function decls) —
 // safe to import here despite ESM import hoisting. See renderer/bus.js.
 import { ctx, notifyCheckpointsChanged, notifyPipelineEvent } from './renderer/bus.js';
