@@ -82,6 +82,19 @@
   overflow-wrap: anywhere;
 }
 
+.file-chip-action {
+  flex-shrink: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-meta);
+  color: var(--accent-label);
+  border-color: var(--accent);
+}
+
+.file-chip-action:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .file-chip-remove {
   flex-shrink: 0;
   width: 18px;
