@@ -236,4 +236,25 @@ test.describe('Upload & ingest', () => {
     const meshFiles = fs.readdirSync(path.join(TEST_WORKSPACE, 'meshes'));
     expect(meshFiles.some((f) => f.startsWith('virtual-drop'))).toBe(true);
   });
+
+  test('a raster image on the Part target shows a Vectorize action (and .svg does not)', async () => {
+    await dropFile(page, 'logo.png', [137, 80, 78, 71, 13, 10, 26, 10]);
+    await dropFile(page, 'already-vector.svg', Array.from(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')));
+
+    const pngChip = page.locator('.file-chip', { hasText: 'logo.png' });
+    await expect(pngChip).toHaveCount(1);
+    const vecBtn = pngChip.locator('.file-chip-action[data-action="vectorize"]');
+    await expect(vecBtn).toHaveCount(1);
+    await expect(vecBtn).toHaveText('Vectorize');
+
+    const svgChip = page.locator('.file-chip', { hasText: 'already-vector.svg' });
+    await expect(svgChip).toHaveCount(1);
+    await expect(svgChip.locator('.file-chip-action[data-action="vectorize"]')).toHaveCount(0);
+
+    // Clicking Vectorize ingests the raster into uploads/ before calling the pipeline.
+    await vecBtn.click();
+    await page.waitForTimeout(500);
+    const uploadFiles = fs.readdirSync(path.join(TEST_WORKSPACE, 'uploads'));
+    expect(uploadFiles.some((f) => f.endsWith('-logo.png'))).toBe(true);
+  });
 });

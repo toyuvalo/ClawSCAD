@@ -58,7 +58,7 @@ const PKG_VERSION = readVersion();
 // Mirrors main.js's PIPELINE_* constants. They are not exported from main.js
 // (which cannot be required outside Electron), so they are restated here and
 // deliberately kept identical.
-const PIPELINE_ACTIONS = new Set(['images', 'mesh', 'prep', 'checkpoint']);
+const PIPELINE_ACTIONS = new Set(['images', 'mesh', 'prep', 'checkpoint', 'vectorize']);
 const PIPELINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const PIPELINE_MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
