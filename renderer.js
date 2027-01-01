@@ -8,7 +8,7 @@ import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import * as monaco from 'monaco-editor/editor/editor.api.js';
 // bus.js has no side effects at import time (plain object + function decls) —
 // safe to import here despite ESM import hoisting. See renderer/bus.js.
-import { ctx, notifyCheckpointsChanged, notifyPipelineEvent } from './renderer/bus.js';
+import { ctx, notifyCheckpointsChanged, notifyPipelineEvent, notifyPipelineExit } from './renderer/bus.js';
 
 // ── Toast System ────────────────────────────────────────────────────────
 
@@ -2311,6 +2311,7 @@ window.api.onPipelineLog((text) => {
 });
 
 window.api.onPipelineExit(({ action, code }) => {
+  notifyPipelineExit({ action, code });
   genSetRunning(false);
 
   // A non-zero exit mid-chain used to fall into an else branch that reported

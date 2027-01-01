@@ -13,6 +13,7 @@
 // work happens inside mountUploads(ctx), never at import time.
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.dxf']);
+const RASTER_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const MESH_EXTS = new Set(['.stl', '.3mf', '.obj', '.off', '.amf']);
 const BLOCKED_EXTS = new Set(['.step', '.stp', '.f3d']);
 const KNOWN_EXTS = new Set([...IMAGE_EXTS, ...MESH_EXTS, '.scad']);
@@ -58,6 +59,173 @@ export function mountUploads(ctx) {
   const records = [];
   let composerSectionEl = null;
   let chipsEl = null;
+  let activeVectorizeRec = null;
+  let pendingVectorizeScad = null;
+
+  async function trySelectScadCheckpoint(scadFile, state) {
+    if (!scadFile || !ctx.api) return false;
+    let cpState = state;
+    if (!cpState && typeof ctx.api.getCheckpoints === 'function') {
+      try {
+        cpState = await ctx.api.getCheckpoints();
+      } catch {
+        return false;
+      }
+    }
+    const map = (cpState && cpState.checkpoints) || {};
+    const entry = Object.entries(map).find(([, cp]) => cp && cp.file === scadFile);
+    if (!entry) return false;
+    pendingVectorizeScad = null;
+    if (typeof ctx.api.selectCheckpoint === 'function') {
+      try {
+        await ctx.api.selectCheckpoint(entry[0]);
+      } catch (err) {
+        console.error('[uploads] failed to select vectorized checkpoint', err);
+      }
+    }
+    return true;
+  }
+
+  if (typeof ctx.onCheckpointsChanged === 'function') {
+    ctx.onCheckpointsChanged((state) => {
+      if (pendingVectorizeScad) trySelectScadCheckpoint(pendingVectorizeScad, state);
+    });
+  }
+
+  if (typeof ctx.onPipelineEvent === 'function') {
+    ctx.onPipelineEvent((evt) => {
+      if (!evt || evt.stage !== 'vectorize' || !activeVectorizeRec) return;
+      const rec = activeVectorizeRec;
+      if (evt.event === 'progress' && evt.message) {
+        rec.vectorizeStatus = evt.message;
+        renderChips();
+      } else if (evt.event === 'artifact' && evt.kind === 'scad' && evt.path) {
+        rec.vectorizedScad = String(evt.path).split(/[\\/]/).pop();
+        renderChips();
+      } else if (evt.event === 'done') {
+        rec.vectorizing = false;
+        rec.vectorized = true;
+        rec.vectorizeError = null;
+        rec.vectorizeStatus = rec.vectorizedScad
+          ? `Vectorized → ${rec.vectorizedScad}`
+          : 'Vectorized to SVG';
+        activeVectorizeRec = null;
+        renderChips();
+        ctx.composer.refresh();
+        if (ctx.showToast) {
+          ctx.showToast(
+            rec.vectorizedScad
+              ? `Loaded vectorized checkpoint ${rec.vectorizedScad}`
+              : 'Vectorization complete',
+            'success'
+          );
+        }
+        if (rec.vectorizedScad) {
+          pendingVectorizeScad = rec.vectorizedScad;
+          trySelectScadCheckpoint(rec.vectorizedScad);
+        }
+      } else if (evt.event === 'error') {
+        rec.vectorizing = false;
+        rec.vectorizeStatus = null;
+        rec.vectorizeError = evt.message || 'Vectorization failed.';
+        activeVectorizeRec = null;
+        renderChips();
+      }
+    });
+  }
+
+  if (typeof ctx.onPipelineExit === 'function') {
+    ctx.onPipelineExit(({ action, code }) => {
+      if (action !== 'vectorize' || !activeVectorizeRec) return;
+      const rec = activeVectorizeRec;
+      activeVectorizeRec = null;
+      rec.vectorizing = false;
+      rec.vectorizeStatus = null;
+      if (code !== 0) {
+        rec.vectorizeError =
+          code === null || code === undefined
+            ? 'Vectorization stopped unexpectedly.'
+            : `Vectorization failed (exit ${code}).`;
+      }
+      renderChips();
+    });
+  }
+
+  async function vectorizeRecord(rec) {
+    if (!rec || rec.vectorizing || activeVectorizeRec) return;
+    if (!ctx.api || typeof ctx.api.startPipeline !== 'function') {
+      rec.vectorizeError = 'The claw-gen pipeline is not available.';
+      renderChips();
+      return;
+    }
+    rec.vectorizing = true;
+    rec.vectorizeError = null;
+    rec.vectorizeStatus = 'Preparing image…';
+    renderChips();
+
+    if (!rec.ingested) {
+      try {
+        const result =
+          rec.source === 'path'
+            ? await ctx.api.uploadIngest(rec.path)
+            : await ctx.api.uploadIngestBytes(rec.name, rec.bytes);
+        if (result && result.ok) {
+          rec.ingested = true;
+          rec.result = result;
+          if (result.warnings) rec.warnings = result.warnings;
+        } else {
+          rec.vectorizing = false;
+          rec.vectorizeStatus = null;
+          rec.vectorizeError = (result && (result.error || result.message)) || "Couldn't ingest image for vectorize.";
+          renderChips();
+          return;
+        }
+      } catch (err) {
+        rec.vectorizing = false;
+        rec.vectorizeStatus = null;
+        rec.vectorizeError = String((err && err.message) || err);
+        renderChips();
+        return;
+      }
+    }
+
+    const relPath = rec.result && rec.result.relPath;
+    if (!relPath) {
+      rec.vectorizing = false;
+      rec.vectorizeStatus = null;
+      rec.vectorizeError = 'Missing workspace image path.';
+      renderChips();
+      return;
+    }
+
+    activeVectorizeRec = rec;
+    rec.vectorizeStatus = 'Vectorizing…';
+    renderChips();
+
+    let res = null;
+    try {
+      res = await ctx.api.startPipeline({
+        action: 'vectorize',
+        args: ['--image', relPath, '--new-job', '--checkpoint'],
+      });
+    } catch (err) {
+      res = { error: String((err && err.message) || err) };
+    }
+
+    if (res && res.error) {
+      activeVectorizeRec = null;
+      rec.vectorizing = false;
+      rec.vectorizeStatus = null;
+      if (res.error === 'already-running') {
+        rec.vectorizeError = 'Another pipeline job is already running.';
+      } else if (res.error === 'not-configured') {
+        rec.vectorizeError = 'No generation pipeline configured.';
+      } else {
+        rec.vectorizeError = `Vectorize failed to start (${res.error}).`;
+      }
+      renderChips();
+    }
+  }
 
   // Belt-and-suspenders against a miss-aimed drop navigating the window and
   // blanking the app (upload-ingest gotcha 2) — installed unconditionally,
@@ -97,12 +265,31 @@ export function mountUploads(ctx) {
       nameEl.textContent = rec.name;
       chip.appendChild(nameEl);
 
+      const isRaster = rec.class === 'image' && RASTER_EXTS.has(rec.ext);
+      if (isRaster && target === 'part') {
+        const vecBtn = document.createElement('button');
+        vecBtn.type = 'button';
+        vecBtn.className = 'small-btn file-chip-action';
+        vecBtn.dataset.action = 'vectorize';
+        vecBtn.disabled = Boolean(rec.vectorizing || activeVectorizeRec);
+        vecBtn.textContent = rec.vectorizing
+          ? 'Vectorizing…'
+          : rec.vectorized
+            ? 'Re-vectorize'
+            : 'Vectorize';
+        vecBtn.addEventListener('click', () => vectorizeRecord(rec));
+        chip.appendChild(vecBtn);
+      }
+
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'file-chip-remove';
       removeBtn.setAttribute('aria-label', 'Remove ' + rec.name);
       removeBtn.textContent = '×';
+      removeBtn.disabled = Boolean(rec.vectorizing);
       removeBtn.addEventListener('click', () => {
+        if (rec.vectorizing) return;
+        if (activeVectorizeRec === rec) activeVectorizeRec = null;
         const idx = records.indexOf(rec);
         if (idx >= 0) records.splice(idx, 1);
         renderChips();
@@ -114,9 +301,11 @@ export function mountUploads(ctx) {
       if (rec.class === 'blocked') notes.push(rec.message);
       if (rec.class === 'image' && target !== 'part') {
         notes.push(
-          "Reference images don't reach the image backends yet — this file will be ignored for image generation. It works on the Part target."
+          "Reference images don't reach the image backends yet — this file will be ignored for image generation. Switch to Part to Vectorize or attach it."
         );
       }
+      if (rec.vectorizeStatus) notes.push(rec.vectorizeStatus);
+      if (rec.vectorizeError) notes.push(rec.vectorizeError);
       if (rec.ingestError) notes.push(rec.ingestError);
       if (rec.warnings && rec.warnings.length) notes.push(...rec.warnings);
       if (rec.ingested && rec.result && rec.result.bbox) {
@@ -246,7 +435,13 @@ export function mountUploads(ctx) {
             }. It has no features — you can only boolean against it (difference()/union()) or transform it, never thicken a wall or edit a dimension.`
           );
         } else if (r.class === 'image') {
-          lines.push(`- ${r.relPath}: uploaded image, available to import()/surface() from a part checkpoint.`);
+          if (rec.vectorized && rec.vectorizedScad) {
+            lines.push(
+              `- ${rec.vectorizedScad}: vectorized SVG checkpoint from ${rec.name}, ready for import()/linear_extrude().`
+            );
+          } else {
+            lines.push(`- ${r.relPath}: uploaded image, available to import()/surface() from a part checkpoint.`);
+          }
           if (r.warnings) for (const w of r.warnings) lines.push(`  (${w})`);
         } else if (r.class === 'scad') {
           lines.push(`- uploaded .scad landed as checkpoint ${r.checkpoint && r.checkpoint.file}.`);

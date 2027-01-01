@@ -1222,7 +1222,7 @@ function handleFileEvent(ctx, filePath) {
 // nothing about providers/backends; that all comes from `claw-gen backends
 // --json`. Resolution order: user setting -> PATH.
 
-const PIPELINE_ACTIONS = new Set(['images', 'mesh', 'prep', 'checkpoint']);
+const PIPELINE_ACTIONS = new Set(['images', 'mesh', 'prep', 'checkpoint', 'vectorize']);
 const PIPELINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const PIPELINE_MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 

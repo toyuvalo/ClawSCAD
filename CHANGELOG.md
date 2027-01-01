@@ -5,6 +5,17 @@ All notable changes to ClawSCAD. Versions follow [semver](https://semver.org/).
 `scripts/release.ps1` pulls the release notes for a version straight out of the
 matching `## [x.y.z]` section below, so keep the heading format exact.
 
+## [0.11.0] - 2026-12-31
+
+### Added
+
+- **Vectorize raster uploads on the Part track.** Dropping or picking a raster image (`.png`,
+  `.jpg`, `.jpeg`, `.webp`) on the Part target shows a **Vectorize** action on its file chip.
+  Clicking it ingests the image, runs `claw-gen vectorize --image <relPath> --new-job --checkpoint`,
+  streams stage progress, and loads the resulting extruded SVG `.scad` checkpoint into the
+  Workbench.
+- Accepted `vectorize` in `PIPELINE_ACTIONS` in both desktop (`main.js`) and web (`web/server.js`).
+
 ## [0.10.3] - 2026-11-21
 
 ### Changed

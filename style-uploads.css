@@ -82,6 +82,21 @@
   overflow-wrap: anywhere;
 }
 
+.file-chip-action {
+  flex-shrink: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-meta);
+  color: var(--accent-label);
+  border-color: var(--accent);
+}
+
+.file-chip-action:disabled {
+  color: var(--fg-muted);
+  border-color: var(--border-control);
+  background: var(--surface-2);
+  cursor: wait;
+}
+
 .file-chip-remove {
   flex-shrink: 0;
   width: 18px;
@@ -95,9 +110,13 @@
   font-size: var(--text-title);
 }
 
-.file-chip-remove:hover {
+.file-chip-remove:hover:not(:disabled) {
   color: var(--danger);
   background: #ff6b6b1a;
+}
+
+.file-chip-remove:disabled {
+  cursor: not-allowed;
 }
 
 .file-chip-remove:focus-visible {
