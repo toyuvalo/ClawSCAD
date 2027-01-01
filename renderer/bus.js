@@ -29,6 +29,7 @@ export const ctx = {
   categories: null,       // { data, error } — loaded once by renderer.js BEFORE the mount calls
   onCheckpointsChanged,   // (cb) => void — fan-out subscription, see below
   onPipelineEvent,        // (cb) => void — fan-out subscription, see below
+  onPipelineExit,         // (cb) => void — fan-out subscription, see below
 };
 
 // The raw window.api.onCheckpointUpdate registrar has no unsubscribe, so it
@@ -70,6 +71,22 @@ export function notifyPipelineEvent(evt) {
       cb(evt);
     } catch (err) {
       console.error('[bus] onPipelineEvent subscriber threw', err);
+    }
+  }
+}
+
+const _pipelineExitSubscribers = [];
+
+function onPipelineExit(cb) {
+  if (typeof cb === 'function') _pipelineExitSubscribers.push(cb);
+}
+
+export function notifyPipelineExit(info) {
+  for (const cb of _pipelineExitSubscribers) {
+    try {
+      cb(info);
+    } catch (err) {
+      console.error('[bus] onPipelineExit subscriber threw', err);
     }
   }
 }

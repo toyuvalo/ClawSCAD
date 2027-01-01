@@ -134,6 +134,23 @@ export function mountUploads(ctx) {
     });
   }
 
+  if (typeof ctx.onPipelineExit === 'function') {
+    ctx.onPipelineExit(({ action, code }) => {
+      if (action !== 'vectorize' || !activeVectorizeRec) return;
+      const rec = activeVectorizeRec;
+      activeVectorizeRec = null;
+      rec.vectorizing = false;
+      rec.vectorizeStatus = null;
+      if (code !== 0) {
+        rec.vectorizeError =
+          code === null || code === undefined
+            ? 'Vectorization stopped unexpectedly.'
+            : `Vectorization failed (exit ${code}).`;
+      }
+      renderChips();
+    });
+  }
+
   async function vectorizeRecord(rec) {
     if (!rec || rec.vectorizing || activeVectorizeRec) return;
     if (!ctx.api || typeof ctx.api.startPipeline !== 'function') {
@@ -269,7 +286,10 @@ export function mountUploads(ctx) {
       removeBtn.className = 'file-chip-remove';
       removeBtn.setAttribute('aria-label', 'Remove ' + rec.name);
       removeBtn.textContent = '×';
+      removeBtn.disabled = Boolean(rec.vectorizing);
       removeBtn.addEventListener('click', () => {
+        if (rec.vectorizing) return;
+        if (activeVectorizeRec === rec) activeVectorizeRec = null;
         const idx = records.indexOf(rec);
         if (idx >= 0) records.splice(idx, 1);
         renderChips();

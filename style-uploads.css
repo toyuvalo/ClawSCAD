@@ -91,7 +91,9 @@
 }
 
 .file-chip-action:disabled {
-  opacity: 0.6;
+  color: var(--fg-muted);
+  border-color: var(--border-control);
+  background: var(--surface-2);
   cursor: wait;
 }
 
@@ -108,9 +110,13 @@
   font-size: var(--text-title);
 }
 
-.file-chip-remove:hover {
+.file-chip-remove:hover:not(:disabled) {
   color: var(--danger);
   background: #ff6b6b1a;
+}
+
+.file-chip-remove:disabled {
+  cursor: not-allowed;
 }
 
 .file-chip-remove:focus-visible {
