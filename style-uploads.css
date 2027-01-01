@@ -91,7 +91,9 @@
 }
 
 .file-chip-action:disabled {
-  opacity: 0.6;
+  color: var(--fg-muted);
+  border-color: var(--border);
+  background: var(--surface-2);
   cursor: wait;
 }
 
